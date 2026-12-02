@@ -81,6 +81,24 @@ public:
 		Category = "Enemy|Separation",
 		meta = (ClampMin = "0.0"))
 	float AttackSeparationSpeed = 75.0f;
+	
+	// Knockback
+
+	UFUNCTION(BlueprintCallable, Category = "Enemy|Knockback")
+	void ApplyKnockback(
+		FVector Direction,
+		float Strength
+	);
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite,
+		Category = "Enemy|Knockback",
+		meta = (ClampMin = "0.01"))
+	float KnockbackDuration = 0.4f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite,
+		Category = "Enemy|Knockback",
+		meta = (ClampMin = "0.0"))
+	float KnockbackMultiplier = 1.0f;
 
 
 
@@ -153,6 +171,19 @@ protected:
 	// und Sounds direkt im jeweiligen Enemy-Blueprint.
 	UFUNCTION(BlueprintImplementableEvent, Category = "Enemy|Death")
 	void OnEnemyDeathVisuals();
+	
+	UFUNCTION(BlueprintImplementableEvent, Category = "Enemy|Loot")
+	void OnEnemyResourceDrop();
+	
+	FVector KnockbackVelocity = FVector::ZeroVector;
+
+	float KnockbackTimeRemaining = 0.0f;
+
+	float ActiveKnockbackDuration = 0.0f;
+
+	void UpdateKnockback(float DeltaTime);
+
+	void FinishKnockback();
 
 
 

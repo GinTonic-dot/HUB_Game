@@ -1,4 +1,6 @@
 ﻿#include "EnemyBase.h"
+
+#include "CollisionChannels.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "TimerManager.h"
@@ -19,7 +21,7 @@ AEnemyBase::AEnemyBase()
 {
     PrimaryActorTick.bCanEverTick = true;
 
-    // Collision als Root
+    // Collision Capsule
     CollisionCapsule =
         CreateDefaultSubobject<UCapsuleComponent>(
             TEXT("CollisionCapsule")
@@ -33,14 +35,41 @@ AEnemyBase::AEnemyBase()
         ECollisionEnabled::QueryOnly
     );
 
-    CollisionCapsule->SetCollisionObjectType(ECC_Pawn);
+    CollisionCapsule->SetCollisionObjectType(
+        GameCollision::Enemy
+    );
 
     CollisionCapsule->SetCollisionResponseToAllChannels(
         ECR_Block
     );
 
+    // Enemy vs. Enemy
+    CollisionCapsule->SetCollisionResponseToChannel(
+        GameCollision::Enemy,
+        ECR_Overlap
+    );
 
-    // Mesh genau einmal erstellen
+    // Enemy vs. HUB
+    CollisionCapsule->SetCollisionResponseToChannel(
+        GameCollision::HUBBody,
+        ECR_Block
+    );
+
+    // Enemy vs. RamTrigger
+    CollisionCapsule->SetCollisionResponseToChannel(
+        GameCollision::RamTrigger,
+        ECR_Overlap
+    );
+
+    // Enemy vs. Pawn
+    CollisionCapsule->SetCollisionResponseToChannel(
+        ECC_Pawn,
+        ECR_Block
+    );
+
+    CollisionCapsule->SetGenerateOverlapEvents(true);
+
+    // Enemy Mesh
     EnemyMesh =
         CreateDefaultSubobject<UStaticMeshComponent>(
             TEXT("EnemyMesh")
@@ -50,12 +79,6 @@ AEnemyBase::AEnemyBase()
 
     EnemyMesh->SetCollisionEnabled(
         ECollisionEnabled::NoCollision
-    );
-    
-    // Gegner blockieren einander nicht, bleiben aber fuer Query-Overlaps erkennbar.
-    CollisionCapsule->SetCollisionResponseToChannel(
-        ECC_Pawn,
-        ECR_Overlap
     );
 
     // Health Component
@@ -115,6 +138,7 @@ void AEnemyBase::Tick(float DeltaTime)
         break;
 
     case EEnemyState::Stunned:
+        UpdateKnockback(DeltaTime);
         break;
 
     case EEnemyState::Dead:
@@ -266,6 +290,8 @@ void AEnemyBase::HandleDeath()
     bHasValidPath = false;
     NavigationPoints.Reset();
     CachedSeparation = FVector::ZeroVector;
+    KnockbackVelocity = FVector::ZeroVector;
+    KnockbackTimeRemaining = 0.0f;
 
     // 4. Kollision deaktivieren.
     // Tote Gegner sollen keine Projektile blockieren
@@ -276,8 +302,12 @@ void AEnemyBase::HandleDeath()
             ECollisionEnabled::NoCollision
         );
     }
-
+    
     // 5. Blueprint-Event für Animation, VFX und Sound.
+    // Ressourcen beim Tod des Gegners droppen.
+    OnEnemyResourceDrop();
+
+    // Animation, VFX und Sound.
     OnEnemyDeathVisuals();
 
     UE_LOG(LogTemp, Log,
@@ -759,8 +789,9 @@ void AEnemyBase::UpdateSeparation()
     TArray<FOverlapResult> Overlaps;
 
     FCollisionObjectQueryParams ObjectParams;
-    ObjectParams.AddObjectTypesToQuery(ECC_Pawn);
-
+    ObjectParams.AddObjectTypesToQuery(
+    GameCollision::Enemy
+);
     FCollisionQueryParams QueryParams;
     QueryParams.AddIgnoredActor(this);
 
@@ -960,3 +991,135 @@ void AEnemyBase::MoveDuringAttack(float DeltaTime)
     );
 }
 
+void AEnemyBase::ApplyKnockback(
+    FVector Direction,
+    float Strength
+)
+{
+    UE_LOG(LogTemp, Warning,
+        TEXT("KNOCKBACK CALLED | Direction: %s | Strength: %.2f | Multiplier: %.2f"),
+        *Direction.ToString(),
+        Strength,
+        KnockbackMultiplier
+    );
+
+    if (CurrentState == EEnemyState::Dead)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("KNOCKBACK FAILED: Enemy is dead"));
+        return;
+    }
+
+    Direction = Direction.GetSafeNormal2D();
+
+    const float FinalStrength =
+        Strength * KnockbackMultiplier;
+
+    if (Direction.IsNearlyZero())
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("KNOCKBACK FAILED: Direction is zero"));
+        return;
+    }
+
+    if (FinalStrength <= 0.0f)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("KNOCKBACK FAILED: Strength is zero or negative"));
+        return;
+    }
+
+    KnockbackVelocity =
+        Direction * FinalStrength;
+
+    ActiveKnockbackDuration =
+        FMath::Max(0.01f, KnockbackDuration);
+
+    KnockbackTimeRemaining =
+        ActiveKnockbackDuration;
+
+    bHasValidPath = false;
+    NavigationPoints.Reset();
+    CurrentPathIndex = 0;
+
+    CachedSeparation = FVector::ZeroVector;
+    StuckTime = 0.0f;
+
+    UE_LOG(LogTemp, Warning,
+        TEXT("KNOCKBACK SUCCESS: Entering Stunned"));
+
+    SetEnemyState(EEnemyState::Stunned);
+}
+
+void AEnemyBase::UpdateKnockback(float DeltaTime)
+{
+    if (KnockbackTimeRemaining <= 0.0f)
+    {
+        FinishKnockback();
+        return;
+    }
+
+    const float StepTime =
+        FMath::Min(DeltaTime, KnockbackTimeRemaining);
+
+    const float StartAlpha =
+        KnockbackTimeRemaining /
+        ActiveKnockbackDuration;
+
+    KnockbackTimeRemaining -= StepTime;
+
+    const float EndAlpha =
+        KnockbackTimeRemaining /
+        ActiveKnockbackDuration;
+
+    const float AverageAlpha =
+        (StartAlpha + EndAlpha) * 0.5f;
+
+    const FVector MoveDelta =
+        KnockbackVelocity *
+        AverageAlpha *
+        StepTime;
+
+    FHitResult Hit;
+
+    AddActorWorldOffset(
+        MoveDelta,
+        true,
+        &Hit
+    );
+    
+    if (Hit.bBlockingHit)
+    {
+        UE_LOG(LogTemp, Warning,
+            TEXT("KNOCKBACK BLOCKED BY: %s | Penetrating: %d"),
+            *GetNameSafe(Hit.GetActor()),
+            Hit.bStartPenetrating
+        );
+    }
+
+    if (CurrentState == EEnemyState::Dead)
+    {
+        return;
+    }
+
+    if (Hit.bBlockingHit ||
+        KnockbackTimeRemaining <= 0.0f)
+    {
+        FinishKnockback();
+    }
+}
+
+void AEnemyBase::FinishKnockback()
+{
+    KnockbackVelocity = FVector::ZeroVector;
+    KnockbackTimeRemaining = 0.0f;
+
+    if (CurrentState == EEnemyState::Dead)
+    {
+        return;
+    }
+
+    SetEnemyState(EEnemyState::Moving);
+
+    UpdateState();
+}

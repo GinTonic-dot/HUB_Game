@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "TimerManager.h"
 #include "CollisionQueryParams.h"
+#include "CollisionChannels.h"
 
 
 // ============================================================
@@ -818,7 +819,7 @@ bool AEnemySpawner::IsSpawnLocationClear(
         GetWorld()->OverlapBlockingTestByChannel(
             CapsuleCenter,
             FQuat::Identity,
-            ECC_Pawn,
+            GameCollision::Enemy,
             FCollisionShape::MakeCapsule(
                 Radius,
                 HalfHeight
